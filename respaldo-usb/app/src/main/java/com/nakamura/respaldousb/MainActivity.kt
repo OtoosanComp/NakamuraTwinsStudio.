@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
     private var usbReady = false
+    private var usbFs = UsbFs.UNKNOWN
 
     private val storage by lazy { getSystemService(StorageManager::class.java) }
     private val volumeCallback = object : StorageManager.StorageVolumeCallback() {
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= 33) askNotif.launch(POST_NOTIFICATIONS)
         }
         b.btnUsb.setOnClickListener { requestUsb() }
+        b.btnFormat.setOnClickListener { explainFormat() }
         b.btnBackup.setOnClickListener { startBackup() }
         b.btnCancel.setOnClickListener {
             if (JobState.status.value is Status.Running) {
@@ -147,13 +149,29 @@ class MainActivity : AppCompatActivity() {
             }
             usbReady = ready
             val name = vol?.getDescription(this@MainActivity) ?: ""
+            val uuid = vol?.uuid
+            usbFs = uuid?.let { Usb.fsType(it).first } ?: UsbFs.UNKNOWN
+            val total = uuid?.let { Usb.totalBytes(this@MainActivity, it) }
+            val fsLine = when (usbFs) {
+                UsbFs.EXFAT -> "Formato: exFAT ✔ (acepta videos de cualquier tamaño)"
+                UsbFs.FAT32 -> "Formato: FAT32 ⚠ Los videos de más de 4 GB no caben. Recomendado: formatear en exFAT."
+                UsbFs.NTFS -> "Formato: NTFS ⚠ Muchos teléfonos solo pueden leerlo, no escribir. Recomendado: exFAT."
+                UsbFs.OTHER -> "Formato: ${uuid?.let { Usb.fsType(it).second }} ⚠ Recomendado: exFAT."
+                UsbFs.UNKNOWN -> when {
+                    total == null -> "Formato: no se pudo saber."
+                    total <= 34L * 1024 * 1024 * 1024 -> "Formato: no se pudo saber (por su tamaño, probablemente FAT32 ⚠)."
+                    else -> "Formato: no se pudo saber (por su tamaño, probablemente exFAT)."
+                }
+            }
             b.tvUsb.text = when {
                 vol == null -> "No se detecta ninguna memoria USB. Conéctala con el adaptador OTG."
-                !ready -> "Memoria detectada: $name.\nToca «Autorizar USB» para que la app pueda guardar en ella."
-                else -> "✔ Lista: $name" + (free?.let { "\nEspacio libre: ${fmtBytes(it)}" } ?: "")
+                !ready -> "Memoria detectada: $name.\n$fsLine\nToca «Autorizar USB» para que la app pueda guardar en ella."
+                else -> "✔ Lista: $name" + (total?.let { " (${fmtBytes(it)})" } ?: "") +
+                    (free?.let { "\nEspacio libre: ${fmtBytes(it)}" } ?: "") + "\n$fsLine"
             }
             b.btnUsb.text = if (ready) "Volver a autorizar" else "Autorizar USB"
             b.btnUsb.visibility = if (vol == null && !ready) View.GONE else View.VISIBLE
+            b.btnFormat.visibility = if (vol != null && usbFs != UsbFs.EXFAT) View.VISIBLE else View.GONE
             updateButtons()
         }
     }
@@ -178,7 +196,78 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Elige al menos una categoría", Toast.LENGTH_SHORT).show()
             return
         }
-        BackupService.backup(this, cats, b.etName.text?.toString().orEmpty(), b.cbSkip.isChecked)
+        val go = { BackupService.backup(this, cats, b.etName.text?.toString().orEmpty(), b.cbSkip.isChecked) }
+        if (usbFs == UsbFs.FAT32 && (Category.VIDEOS in cats || Category.DOCUMENTOS in cats)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Tu USB está en FAT32")
+                .setMessage(
+                    "Los archivos de más de 4 GB (videos largos o en 4K) no se pueden guardar en FAT32. " +
+                        "Si hay alguno, la app te dirá cuáles quedaron fuera y NO ofrecerá borrar nada del teléfono.\n\n" +
+                        "Para que quepa todo, formatea la USB en exFAT antes de respaldar.",
+                )
+                .setNegativeButton("Ver cómo formatear") { _, _ -> explainFormat() }
+                .setPositiveButton("Respaldar así") { _, _ -> go() }
+                .show()
+        } else {
+            go()
+        }
+    }
+
+    // ---------- Formato de la USB ----------
+
+    private fun explainFormat() {
+        val vol = Usb.connectedVolume(this) ?: return
+        lifecycleScope.launch {
+            val backups = Prefs.usb(this@MainActivity)
+                ?.takeIf { it.volumeId.equals(vol.uuid, true) }
+                ?.let { withContext(Dispatchers.IO) { Snapshots.list(it).size } } ?: 0
+            val total = vol.uuid?.let { Usb.totalBytes(this@MainActivity, it) }
+            val small = total != null && total <= 34L * 1024 * 1024 * 1024
+            val msg = buildString {
+                append("⚠ FORMATEAR BORRA TODO lo que tenga la memoria USB.")
+                if (backups > 0) append(" Esta USB ya tiene $backups respaldo(s): se perderían.")
+                append(" Si tiene algo importante, cópialo antes a otro lado.\n\n")
+                append("EN EL TELÉFONO: toca «Abrir ajustes», entra a la memoria USB y elige «Formatear».")
+                if (small) {
+                    append(" Ojo: tu memoria es de 32 GB o menos y Android la suele dejar en FAT32 aunque la formatees. Para esa usa la computadora.")
+                } else {
+                    append(" Android usa exFAT en memorias de más de 32 GB.")
+                }
+                append("\n\nEN UNA COMPUTADORA (siempre exFAT):\n")
+                append("• Windows: clic derecho en la USB › Formatear › Sistema de archivos: exFAT › Iniciar.\n")
+                append("• Mac: Utilidad de Discos › la USB › Borrar › Formato: ExFAT.\n\n")
+                append("Después vuelve a conectarla y toca «Autorizar USB» otra vez.")
+            }
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Formatear en exFAT")
+                .setMessage(msg)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Abrir ajustes") { _, _ -> openVolumeSettings(vol) }
+                .show()
+        }
+    }
+
+    /** Abre la pantalla de Android de esa USB (ahí está «Formatear»); si no existe, la de almacenamiento. */
+    private fun openVolumeSettings(vol: StorageVolume) {
+        val intents = buildList {
+            vol.uuid?.let {
+                add(
+                    Intent("android.provider.action.DOCUMENT_ROOT_SETTINGS")
+                        .setData(DocumentsContract.buildRootUri("com.android.externalstorage.documents", it)),
+                )
+            }
+            add(Intent(Settings.ACTION_MEMORY_CARD_SETTINGS))
+            add(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+            add(Intent(Settings.ACTION_SETTINGS))
+        }
+        for (i in intents) {
+            try {
+                startActivity(i)
+                return
+            } catch (e: Exception) {
+                // probar la siguiente
+            }
+        }
     }
 
     private fun render(s: Status) {

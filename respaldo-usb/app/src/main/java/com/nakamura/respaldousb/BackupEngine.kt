@@ -94,6 +94,17 @@ class BackupEngine(private val ctx: Context, private val usb: Usb) {
             }
         }
 
+        // 2b. FAT32 no acepta archivos de 4 GB o más: se avisan en vez de fallar a la mitad.
+        val tooBig = ArrayList<String>()
+        if (Usb.fsType(usb.volumeId).first == UsbFs.FAT32) {
+            toCopy.removeAll { job ->
+                (job.size > Usb.FAT32_MAX).also {
+                    if (it) tooBig += "${job.origin}: pesa ${fmtBytes(job.size)} y la USB está en FAT32 " +
+                        "(máximo 4 GB por archivo). Formatéala en exFAT para poder copiarlo."
+                }
+            }
+        }
+
         // 3. ¿Cabe?
         val need = toCopy.sumOf { it.size }
         val free = Usb.freeBytes(ctx, usb.volumeId)
@@ -119,7 +130,7 @@ class BackupEngine(private val ctx: Context, private val usb: Usb) {
         // 5. Copiar y verificar cada archivo
         val buf = ByteArray(1 shl 20)
         val copied = ArrayList<Entry>()
-        val errors = ArrayList<String>()
+        val errors = ArrayList<String>(tooBig)
         var doneBytes = 0L
         var doneFiles = 0
         last = 0L

@@ -124,6 +124,41 @@ class Usb(ctx: Context, val treeUri: Uri) {
             ctx.getSystemService(StorageManager::class.java).storageVolumes
                 .firstOrNull { it.uuid.equals(uuid, ignoreCase = true) && it.state == Environment.MEDIA_MOUNTED }
 
+        /** Formato real de la USB: lo dice la tabla de montaje de Android. */
+        fun fsType(uuid: String): Pair<UsbFs, String?> {
+            for (path in listOf("/proc/self/mounts", "/proc/mounts")) {
+                val lines = runCatching { java.io.File(path).readLines() }.getOrNull() ?: continue
+                parseFs(lines, uuid)?.let { return it }
+            }
+            return UsbFs.UNKNOWN to null
+        }
+
+        fun parseFs(lines: List<String>, uuid: String): Pair<UsbFs, String>? {
+            for (line in lines) {
+                val p = line.split(' ')
+                if (p.size < 3 || !p[1].endsWith("/$uuid", ignoreCase = true)) continue
+                val type = p[2].lowercase()
+                if (type.startsWith("fuse") && type != "fuseblk") continue // capa de Android, no el formato
+                val fs = when (type) {
+                    "vfat", "msdos", "fat" -> UsbFs.FAT32
+                    "exfat", "texfat", "sdfat" -> UsbFs.EXFAT
+                    "ntfs", "ntfs3", "tntfs", "fuseblk" -> UsbFs.NTFS
+                    else -> UsbFs.OTHER
+                }
+                return fs to type
+            }
+            return null
+        }
+
+        fun totalBytes(ctx: Context, uuid: String): Long? = try {
+            volumeById(ctx, uuid)?.directory?.let { StatFs(it.path).totalBytes }
+        } catch (e: Exception) {
+            null
+        }
+
+        /** FAT32 no acepta archivos de 4 GB o más. */
+        const val FAT32_MAX = 4L * 1024 * 1024 * 1024 - 1
+
         /** Espacio libre en la USB, o null si Android no deja consultarlo. */
         fun freeBytes(ctx: Context, uuid: String): Long? = try {
             volumeById(ctx, uuid)?.directory?.let { StatFs(it.path).availableBytes }
@@ -132,3 +167,6 @@ class Usb(ctx: Context, val treeUri: Uri) {
         }
     }
 }
+
+/** Formato (sistema de archivos) de la memoria USB. */
+enum class UsbFs { FAT32, EXFAT, NTFS, OTHER, UNKNOWN }

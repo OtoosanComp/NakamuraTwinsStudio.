@@ -22,4 +22,5 @@ App para respaldar el teléfono en una memoria USB (OTG), ordenado por tipo y co
 ## Límites de Android
 - No se pueden copiar los datos privados de otras apps (`Android/data`), solo sus APK y los archivos
   que guardan en carpetas públicas (ej. fotos/videos/notas de voz de WhatsApp).
-- Memorias en FAT32 no aceptan archivos de más de 4 GB; formatéala en exFAT si tienes videos grandes.
+- La app detecta si la USB está en FAT32/exFAT/NTFS. En FAT32 no caben archivos de más de 4 GB: los avisa
+  y lleva a los ajustes de Android para formatear en exFAT (una app no puede formatear por sí misma).
