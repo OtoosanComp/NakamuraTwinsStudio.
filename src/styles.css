@@ -774,6 +774,14 @@ ul.basics li { margin: 9px 0; }
   mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 26px), transparent 100%);
 }
 
+/* Al deslizar estas barras hasta el tope, el desplazamiento se contagiaba a toda
+   la pantalla y descolocaba el editor. Cada una se queda con lo suyo. */
+.tabs, .preset-strip, .chips {
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+}
+.controls { overscroll-behavior: contain; }
+
 /* En pantalla completa la barra flota sobre la foto: su linea inferior
    quedaba cruzando la imagen. */
 .editor.full .topbar { border-bottom: 0; }
@@ -791,3 +799,55 @@ ul.basics li { margin: 9px 0; }
 /* La marquita que indica el valor de partida crecio a 14 px pero conservo el
    margen de la de 12, y quedaba un pixel abajo del centro. */
 .slider-base { margin-top: -7px; }
+
+
+/* ---------- Pantalla completa: que se vea la foto ----------
+   Las barras tapaban casi la mitad de la pantalla y a 88% de opacidad no
+   dejaban ver nada. Ademas la transparencia se aplicaba al bloque entero,
+   asi que los iconos tambien se desvanecian y costaba leerlos.
+   Ahora lo translucido es el FONDO y los iconos quedan nitidos. */
+.editor.full .topbar {
+  opacity: 1;
+  background: linear-gradient(rgba(8, 8, 12, .55), rgba(8, 8, 12, 0));
+}
+.editor.full .tabs {
+  opacity: 1;
+  background: rgba(14, 13, 19, .42);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border-top: 1px solid rgba(255, 255, 255, .09);
+}
+.editor.full .controls {
+  max-height: 32vh;
+  background: rgba(16, 15, 22, .55);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+  border-top: 1px solid rgba(255, 255, 255, .1);
+  box-shadow: 0 -10px 34px rgba(0, 0, 0, .3);
+}
+.editor.full .learn {
+  background: rgba(18, 17, 25, .78);
+  bottom: calc(32vh + 74px);
+}
+/* Sobre una foto clara los iconos se perdian: les damos su propia sombra */
+.editor.full .topbar .icon,
+.editor.full .tabs button {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .7);
+}
+.editor.full .topbar .icon svg,
+.editor.full .tabs button svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .65));
+}
+
+/* Safari ignora backdrop-filter sin el prefijo de Apple. Lo necesita el iPhone
+   y tambien algunos WebView viejos de Android. */
+.learn, .badge { -webkit-backdrop-filter: blur(10px); }
+
+/* De donde esta copiando el sello de clonar */
+.clone-overlay { position: absolute; inset: 0; pointer-events: none; }
+.clone-overlay ellipse {
+  fill: rgba(131, 198, 213, 0.18);
+  stroke: rgba(131, 198, 213, 0.9);
+  stroke-width: 0.3;
+  stroke-dasharray: 1.2 1.2;
+}

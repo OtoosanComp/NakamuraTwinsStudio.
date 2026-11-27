@@ -108,7 +108,14 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
   const healGroup = useRef(0);
   /** Origen elegido a mano para el sello de clonar. */
   const cloneSource = useRef<{ x: number; y: number } | null>(null);
+  /**
+   * Distancia fija entre donde pintas y de donde se copia. Se fija en el primer
+   * toque y no cambia: así el origen se mueve contigo y copias una zona entera,
+   * en vez de estampar una y otra vez el mismo trozo.
+   */
+  const cloneOffset = useRef<{ dx: number; dy: number } | null>(null);
   const [cloneSet, setCloneSet] = useState(false);
+  const [clonePos, setClonePos] = useState<{ x: number; y: number } | null>(null);
   const sampleDataRef = useRef<ImageData | null>(null);
   /** Sube de 1 cuando hay que resubir todo a la GPU y volver a dibujar. */
   const [gen, setGen] = useState(0);
@@ -213,10 +220,15 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
 
   useEffect(() => { sampleRef.current = null; sampleDataRef.current = null; }, [photo]);
 
-  // Con 11 pestañas no caben todas: traemos la activa a la vista al cambiarla.
+  // Con 11 pestañas no caben todas: centramos la activa.
+  // Movemos scrollLeft a mano en vez de scrollIntoView, porque ese arrastra
+  // también a los contenedores de arriba y descolocaba toda la pantalla.
   useEffect(() => {
-    const el = tabsRef.current?.querySelector('button.active');
-    el?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+    const bar = tabsRef.current;
+    const el = bar?.querySelector<HTMLElement>('button.active');
+    if (!bar || !el) return;
+    const destino = el.offsetLeft - (bar.clientWidth - el.offsetWidth) / 2;
+    bar.scrollTo({ left: Math.max(0, destino), behavior: 'smooth' });
   }, [tab]);
 
   // Al regresar de otra app el lienzo puede venir vacío: forzamos un redibujado.
@@ -533,9 +545,17 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
       if (edit.heal.length >= HEAL_MAX) { toast(`Máximo ${HEAL_MAX} toques de sello por foto.`); return; }
       const data = sampleData();
       if (!data) return;
-      const stroke = cloneSource.current
-        ? { x, y, r: brushSize, dx: cloneSource.current.x - x, dy: cloneSource.current.y - y, fix: [0, 0, 0] as [number, number, number] }
-        : findHealSource(data, x, y, brushSize);
+      let stroke;
+      if (cloneSource.current) {
+        if (!cloneOffset.current) {
+          cloneOffset.current = { dx: cloneSource.current.x - x, dy: cloneSource.current.y - y };
+        }
+        const { dx, dy } = cloneOffset.current;
+        stroke = { x, y, r: brushSize, dx, dy, fix: [0, 0, 0] as [number, number, number] };
+        setClonePos({ x: x + dx, y: y + dy });
+      } else {
+        stroke = findHealSource(data, x, y, brushSize);
+      }
       setEdit((st) => ({ ...st, heal: [...st.heal, stroke] }));
     } else if (paint === 'dodge' || paint === 'burn') {
       const stroke: BrushStroke = { x, y, r: brushSize, add: paint === 'dodge' };
@@ -566,6 +586,8 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
       const pt = imagePointAt(e.clientX, e.clientY);
       if (pt) {
         cloneSource.current = { x: pt.x / srcW, y: pt.y / srcH };
+        cloneOffset.current = null;
+        setClonePos(cloneSource.current);
         setCloneSet(true);
         showLearn({
           title: 'Origen marcado',
@@ -1131,11 +1153,11 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
           <div className="panel">
             <div className="chips">
               <button className={`chip ${paint !== 'clonar' ? 'active' : ''}`}
-                onClick={() => { setPaint('off'); setCloneSet(false); cloneSource.current = null; }}>
+                onClick={() => { setPaint('off'); setCloneSet(false); cloneSource.current = null; cloneOffset.current = null; setClonePos(null); }}>
                 Borrar objeto
               </button>
               <button className={`chip ${paint === 'clonar' ? 'active' : ''}`}
-                onClick={() => { setPaint('clonar'); setCloneSet(false); cloneSource.current = null; setPicking(false); }}>
+                onClick={() => { setPaint('clonar'); setCloneSet(false); cloneSource.current = null; cloneOffset.current = null; setClonePos(null); setPicking(false); }}>
                 Sello de clonar
               </button>
             </div>
@@ -1143,11 +1165,14 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
             {paint === 'clonar' ? (
               <>
                 <p className="muted small">
-                  Tú decides de dónde se copia. Primero toca un pedazo limpio (el origen) y luego pinta encima
-                  de lo que quieres tapar. Sirve cuando el automático se equivoca.
+                  Tú decides de dónde se copia. Toca un pedazo limpio (el origen) y luego pinta encima de lo que
+                  quieres tapar. <b>El origen se mueve contigo</b>, así que copias una zona entera y no el mismo
+                  trozo repetido. El círculo azul te muestra de dónde está saliendo.
                 </p>
                 <p className="out-size">
-                  {cloneSet ? '✓ Origen marcado. Ahora pinta encima del objeto.' : 'Toca primero el pedazo del que quieres copiar.'}
+                  {cloneSet
+                    ? (cloneOffset.current ? '✓ Clonando. El círculo azul sigue tu dedo.' : '✓ Origen marcado. Ahora pinta encima del objeto.')
+                    : 'Toca primero el pedazo del que quieres copiar.'}
                 </p>
                 <div className="row">
                   <button className="btn ghost small" onClick={() => { setCloneSet(false); cloneSource.current = null; }}>
@@ -1394,6 +1419,22 @@ export function Editor({ source, settings, onBack, onOpenSettings, toast }: {
         <div className="canvas-wrap" style={fit}>
           <canvas ref={canvasRef} style={fit} />
           {showGrid && photo && <div className="grid-overlay"><i /><i /><i /><i /></div>}
+          {tab === 'quitar' && paint === 'clonar' && photo && clonePos && (() => {
+            const r = resolveCrop(edit.crop, srcW, srcH);
+            const cs = Math.cos(-r.angle), sn = Math.sin(-r.angle);
+            const px = clonePos.x * srcW - r.cx, py = clonePos.y * srcH - r.cy;
+            const qx = px * cs - py * sn, qy = px * sn + py * cs;
+            return (
+              <svg className="clone-overlay" viewBox="0 0 100 100" preserveAspectRatio="none">
+                <ellipse
+                  cx={(qx / r.w + 0.5) * 100}
+                  cy={(qy / r.h + 0.5) * 100}
+                  rx={(brushSize * srcW / r.w) * 100}
+                  ry={(brushSize * srcW / r.h) * 100}
+                />
+              </svg>
+            );
+          })()}
           {tab === 'filtros' && photo && edit.local[localSel] && (() => {
             const f = edit.local[localSel];
             const r = resolveCrop(edit.crop, srcW, srcH);
